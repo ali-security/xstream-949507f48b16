@@ -1,0 +1,114 @@
+# Seal build: XStream has no upstream GitHub Actions CI (BUILD.txt: `mvn clean install`).
+# Toolchain mirrors the 1.4.6 release manifest: Build-Jdk 1.7.0_45, Maven 3.0.5.
+name: seal-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Optional surefire -Dtest selector; empty runs the full suite"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      JDK_TGZ: zulu7.56.0.11-ca-jdk7.0.352-linux_x64
+      MAVEN_VERSION: 3.0.5
+    steps:
+      - uses: actions/checkout@v4
+
+      # Maven itself runs on JDK 8: JDK 7's TLS client is rejected by Maven Central
+      # (handshake_failure). Compilation, javadoc and the test JVM use JDK 7 (see Build step).
+      - name: Set up JDK 8 for the Maven runtime
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "8"
+          cache: maven
+
+      - name: Cache JDK 7 and Maven 3.0.5
+        id: toolcache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tools
+          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ env.JDK_TGZ }}-maven-${{ env.MAVEN_VERSION }}
+
+      - name: Download JDK 7 and Maven
+        if: steps.toolcache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tools"
+          cd "$RUNNER_TEMP/tools"
+          curl -fsSL -o jdk.tgz "https://cdn.azul.com/zulu/bin/${JDK_TGZ}.tar.gz"
+          tar xzf jdk.tgz && rm jdk.tgz
+          curl -fsSL -o mvn.tgz "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
+          tar xzf mvn.tgz && rm mvn.tgz
+
+      - name: Set up toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "JDK7_HOME=$RUNNER_TEMP/tools/${JDK_TGZ}" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/tools/apache-maven-${MAVEN_VERSION}/bin" >> "$GITHUB_PATH"
+          # Maven 3.0.5 defaults to plain-HTTP Central, which now answers 501; mirror to HTTPS.
+          mkdir -p ~/.m2
+          cat > ~/.m2/settings.xml <<'EOF'
+          <settings>
+            <mirrors>
+              <mirror>
+                <id>central-https</id>
+                <mirrorOf>*</mirrorOf>
+                <url>https://repo1.maven.org/maven2</url>
+              </mirror>
+            </mirrors>
+          </settings>
+          EOF
+
+      - name: Build and test
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$JDK7_HOME/bin/java" -version
+          mvn -version
+          # JDK 7 (release Build-Jdk 1.7.0_45) compiles, runs javadoc and forks the surefire test JVM.
+          JDK7_FLAGS="-Dmaven.compiler.fork=true -Dmaven.compiler.executable=$JDK7_HOME/bin/javac -Djvm=$JDK7_HOME/bin/java -DjavadocExecutable=$JDK7_HOME/bin/javadoc"
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            mvn -B -e clean package -pl xstream,xstream-hibernate -am $JDK7_FLAGS \
+              -Dtest='${{ inputs.test-filter }}' -DfailIfNoTests=false
+          else
+            mvn -B -e clean package -pl xstream,xstream-hibernate -am $JDK7_FLAGS
+          fi
+
+      - name: Test summary
+        if: always()
+        shell: bash
+        run: |
+          for m in xstream xstream-hibernate; do
+            d="$m/target/surefire-reports"
+            [ -d "$d" ] || { echo "$m: no surefire reports"; continue; }
+            awk -v mod="$m" '
+              /<testsuite / {
+                for (i = 1; i <= NF; i++) {
+                  if ($i ~ /^tests=/)    { gsub(/[^0-9]/, "", $i); t += $i }
+                  if ($i ~ /^failures=/) { gsub(/[^0-9]/, "", $i); f += $i }
+                  if ($i ~ /^errors=/)   { gsub(/[^0-9]/, "", $i); e += $i }
+                  if ($i ~ /^skipped=/)  { gsub(/[^0-9]/, "", $i); s += $i }
+                }
+              }
+              END { printf "%s: Tests run: %d, Passed: %d, Failures: %d, Errors: %d, Skipped: %d\n", mod, t, t-f-e-s, f, e, s }
+            ' "$d"/TEST-*.xml
+          done
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: xstream-jars
+          path: |
+            xstream/target/xstream-*.jar
+            !xstream/target/xstream-*-sources.jar
+            !xstream/target/xstream-*-javadoc.jar
+          if-no-files-found: error
