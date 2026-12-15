@@ -774,27 +774,50 @@ public class XStream {
                     || type.getName().equals("sun.awt.datatransfer.DataTransferer$IndexOrderComparator")
                     || type.getName().equals("com.sun.corba.se.impl.activation.ServerTableEntry")
                     || type.getName().equals("com.sun.tools.javac.processing.JavacProcessingEnvironment$NameProcessIterator")
+                    || type.getName().equals("sun.swing.SwingLazyValue")
                     || type.getName().matches("javafx\\.collections\\.ObservableList\\$.*")
                     || type.getName().matches(".*\\$ServiceNameIterator")
                     || type.getName().matches(".*\\$GetterSetterReflection")
+                    || type.getName().matches(".*\\$PrivilegedGetter")
                     || type.getName().matches(".*\\$LazyIterator")
+                    || type.getName().matches(".*\\.Lazy(?:Search)?Enumeration.*")
+                    || type.getName().matches("(?:javax|sun\\.swing)\\..*LazyValue")
                     || type.getName().matches(".*\\$ProxyLazyValue")
                     || type.getName().matches(".*\\.bcel\\..*\\.util\\.ClassLoader")
                     || type.getName().matches(".*\\.ws\\.client\\.sei\\..*")
                     || type.getName().matches("com\\.sun\\.jndi\\..*Enumerat(?:ion|or)")
-                    || type.getName().endsWith(".$URLData")
+                    || type.getName().matches(".*\\$URLData")
                     || type.getName().endsWith(".xsltc.trax.TemplatesImpl")
                     || type.getName().startsWith("sun.reflect.")
                     || type.getName().startsWith("sun.tracing.")
                     || type.getName().startsWith("com.sun.corba.")
+                    // exceptions of the RMI packages are still allowed
+                    || (type.getName().matches("(?:java|sun)\\.rmi\\..*") && !Exception.class.isAssignableFrom(type))
                     || java.io.InputStream.class.isAssignableFrom(type)
-                    || "java.nio.channels.Channel".equals(type.getName())
-                    || "javax.activation.DataSource".equals(type.getName())
-                    || "javax.sql.rowset.BaseRowSet".equals(type.getName())
+                    || isTypeHierarchyOf("java.nio.channels.Channel", type)
+                    || isTypeHierarchyOf("javax.activation.DataSource", type)
+                    || isTypeHierarchyOf("javax.sql.rowset.BaseRowSet", type)
                     // the following are sudble changes from generic workarounds
                     || Void.class == type || void.class == type  // CVE-2017-7957
                     || type.getName().equals("jdk.nashorn.internal.objects.NativeString") || type.getName().startsWith("javax.crypto.") || type.getName().endsWith("$LazyIterator") || type.getName().endsWith(".ReadAllStream$FileStream")  // CVE-2020-26258
                     );
+            }
+
+            // matches the type by name, since the type hierarchy might not be available in the class loader of XStream
+            private boolean isTypeHierarchyOf(String typeName, Class type) {
+                if (type == null) {
+                    return false;
+                }
+                if (typeName.equals(type.getName()) || isTypeHierarchyOf(typeName, type.getSuperclass())) {
+                    return true;
+                }
+                Class[] interfaces = type.getInterfaces();
+                for (int i = 0; i < interfaces.length; ++i) {
+                    if (isTypeHierarchyOf(typeName, interfaces[i])) {
+                        return true;
+                    }
+                }
+                return false;
             }
 
             public Object unmarshal(HierarchicalStreamReader reader, UnmarshallingContext context) {
